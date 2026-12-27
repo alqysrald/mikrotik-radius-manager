@@ -158,3 +158,38 @@ async def export_batch_csv(
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename=batch_{batch_id}.csv"},
     )
+
+
+@router.get("/batches/{batch_id}/export-pdf")
+async def export_batch_pdf(
+    batch_id: int,
+    layout: str = Query("a4", pattern="^(a4|thermal)$"),
+    network_name: str = Query("WiFi Network"),
+    hotspot_login_url: str = Query("http://hotspot.local/login"),
+    db: AsyncSession = Depends(get_db),
+    _: AdminUser = Depends(get_current_user),
+):
+    from app.models import Profile
+    from app.services.pdf_service import generate_vouchers_pdf
+
+    batch = await db.get(VoucherBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="الدفعة غير موجودة")
+    profile = await db.get(Profile, batch.profile_id)
+    res = await db.execute(select(Voucher).where(Voucher.batch_id == batch_id))
+    vouchers = res.scalars().all()
+    if not vouchers:
+        raise HTTPException(status_code=404, detail="لا توجد كروت في هذه الدفعة")
+
+    pdf_bytes = generate_vouchers_pdf(
+        vouchers=vouchers,
+        profile=profile,
+        network_name=network_name,
+        hotspot_login_url=hotspot_login_url,
+        layout=layout,
+    )
+    return StreamingResponse(
+        iter([pdf_bytes]),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename=vouchers_batch_{batch_id}_{layout}.pdf"},
+    )

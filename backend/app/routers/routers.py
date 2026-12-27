@@ -137,3 +137,65 @@ async def get_router_setup_script(
         coa_port=mt_router.coa_port,
         service_mode=mt_router.service_mode,
     )
+
+
+@router.post("/{router_id}/import-userman")
+async def import_from_user_manager(
+    router_id: int,
+    profile_id: int = Query(..., description="رقم الباقة المستهدفة للمشتركين المستوردين"),
+    service_type: str = Query("hotspot"),
+    db: AsyncSession = Depends(get_db),
+    _: AdminUser = Depends(require_superadmin),
+):
+    from app.models import Profile, Voucher
+    from app.services.radius_service import RadiusService
+
+    mt_router = await db.get(MikroTikRouter, router_id)
+    if not mt_router:
+        raise HTTPException(status_code=404, detail="الراوتر غير موجود")
+    profile = await db.get(Profile, profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="الباقة غير موجودة")
+
+    adapter = MikroTikAdapter(
+        host=mt_router.ip_address,
+        username=mt_router.api_username,
+        password=mt_router.api_password,
+        port=mt_router.api_port,
+        use_ssl=mt_router.api_ssl,
+    )
+    try:
+        um_users = adapter.fetch_user_manager_users()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    imported = 0
+    skipped = 0
+    for u in um_users:
+        exists = await db.execute(select(Voucher).where(Voucher.username == u["username"]))
+        if exists.scalar_one_or_none():
+            skipped += 1
+            continue
+        v = Voucher(
+            username=u["username"],
+            password=u["password"],
+            profile_id=profile.id,
+            service_type=service_type,
+            status="disabled" if u["disabled"] else "unused",
+            mac_address=u["mac_address"],
+            bind_mac=bool(u["mac_address"]),
+            notes=f"مستورد من User Manager ({mt_router.name})",
+        )
+        db.add(v)
+        await db.flush()
+        await RadiusService.sync_voucher_to_radius(db, v)
+        imported += 1
+
+    await db.commit()
+    return {
+        "ok": True,
+        "imported": imported,
+        "skipped": skipped,
+        "total_found": len(um_users),
+        "message": f"تم استيراد {imported} مستخدم وتخطي {skipped} مكرر",
+    }

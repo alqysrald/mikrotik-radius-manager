@@ -4,7 +4,7 @@ from typing import List, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Profile, RadCheck, RadUserGroup, Voucher, VoucherBatch
+from app.models import AdminUser, Profile, RadCheck, RadUserGroup, ResellerTransaction, Voucher, VoucherBatch
 from app.schemas import BatchGenerateRequest, SingleUserCreate
 from app.services.radius_service import RadiusService
 
@@ -21,6 +21,32 @@ def _generate_code(length: int, code_type: str, prefix: str = "") -> str:
 
 class VoucherService:
     @staticmethod
+    async def _charge_reseller(
+        db: AsyncSession, reseller_id: Optional[int], total_price: float, description: str
+    ) -> None:
+        if not reseller_id or total_price <= 0:
+            return
+        user = await db.get(AdminUser, reseller_id)
+        if not user or user.role == "superadmin":
+            return
+        discount = total_price * (max(0.0, min(user.commission_rate, 100.0)) / 100.0)
+        net_cost = round(total_price - discount, 2)
+        if user.balance < net_cost:
+            raise ValueError(
+                f"رصيد الوكيل غير كافٍ. المطلوب: {net_cost}، المتوفر: {user.balance}"
+            )
+        user.balance = round(user.balance - net_cost, 2)
+        db.add(
+            ResellerTransaction(
+                reseller_id=user.id,
+                tx_type="debit",
+                amount=net_cost,
+                balance_after=user.balance,
+                description=f"{description} (عمولة: {round(discount, 2)})",
+            )
+        )
+
+    @staticmethod
     async def generate_batch(
         db: AsyncSession,
         req: BatchGenerateRequest,
@@ -29,6 +55,13 @@ class VoucherService:
         profile = await db.get(Profile, req.profile_id)
         if not profile:
             raise ValueError("الباقة غير موجودة")
+
+        await VoucherService._charge_reseller(
+            db,
+            reseller_id,
+            profile.price * req.quantity,
+            f"توليد {req.quantity} كرت ({profile.name})",
+        )
 
         batch = VoucherBatch(
             name=req.batch_name,

@@ -121,6 +121,50 @@ class MikroTikAdapter:
 
         return self._with_api(_kick)
 
+    def fetch_user_manager_users(self) -> List[Dict[str, Any]]:
+        """
+        Fetch users from MikroTik's built-in User Manager on both:
+        - RouterOS v7+ (/user-manager/user)
+        - RouterOS v6 (/tool/user-manager/user)
+        """
+        def _query(api):
+            for path in ("/user-manager/user", "/tool/user-manager/user"):
+                try:
+                    rows = api.get_resource(path).get()
+                    normalized = []
+                    for r in rows:
+                        uname = r.get("name") or r.get("username")
+                        if not uname:
+                            continue
+                        normalized.append({
+                            "username": uname,
+                            "password": r.get("password", uname),
+                            "mac_address": r.get("caller-id") or None,
+                            "disabled": str(r.get("disabled", "false")).lower() == "true",
+                            "comment": r.get("comment", ""),
+                        })
+                    return normalized
+                except Exception:
+                    continue
+            raise RuntimeError("لم يتم العثور على حزمة User Manager في هذا الراوتر")
+
+        return self._with_api(_query)
+
+    def fetch_interface_traffic(self, interface: str = "ether1") -> Dict[str, Any]:
+        """Fetch real-time Rx/Tx bps from RouterOS /interface/monitor-traffic."""
+        def _query(api):
+            res = api.get_resource("/interface").call(
+                "monitor-traffic", {"interface": interface, "once": ""}
+            )
+            row = res[0] if res else {}
+            return {
+                "interface": interface,
+                "rx_bps": int(row.get("rx-bits-per-second", 0)),
+                "tx_bps": int(row.get("tx-bits-per-second", 0)),
+            }
+
+        return self._with_api(_query)
+
     @staticmethod
     def generate_setup_script(
         radius_server_ip: str,

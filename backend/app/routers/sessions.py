@@ -1,10 +1,12 @@
+import asyncio
+from datetime import datetime, timezone
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth_utils import get_current_user
-from app.database import get_db
+from app.database import AsyncSessionLocal, get_db
 from app.models import AdminUser, MikroTikRouter, RadAcct
 from app.schemas import ActiveSessionOut, CoASpeedRequest, DisconnectRequest
 from app.services.mikrotik_adapter import MikroTikAdapter
@@ -119,3 +121,50 @@ async def change_speed_live(
     if not ok:
         raise HTTPException(status_code=502, detail="لم يستجب الراوتر لحزمة CoA")
     return {"ok": True, "message": "تم تعديل السرعة لحظياً بنجاح"}
+
+
+@router.websocket("/ws/traffic/{router_id}")
+async def websocket_live_traffic(
+    websocket: WebSocket,
+    router_id: int,
+    interface: str = "ether1",
+):
+    await websocket.accept()
+    try:
+        async with AsyncSessionLocal() as db:
+            mt_router = await db.get(MikroTikRouter, router_id)
+            if not mt_router:
+                await websocket.send_json({"error": "الراوتر غير موجود"})
+                await websocket.close()
+                return
+            adapter = MikroTikAdapter(
+                host=mt_router.ip_address,
+                username=mt_router.api_username,
+                password=mt_router.api_password,
+                port=mt_router.api_port,
+                use_ssl=mt_router.api_ssl,
+            )
+
+        while True:
+            ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
+            try:
+                data = await asyncio.to_thread(adapter.fetch_interface_traffic, interface)
+                await websocket.send_json({
+                    "connected": True,
+                    "time": ts,
+                    "interface": interface,
+                    "rx_mbps": round(data["rx_bps"] / 1_000_000, 2),
+                    "tx_mbps": round(data["tx_bps"] / 1_000_000, 2),
+                })
+            except Exception as exc:
+                await websocket.send_json({
+                    "connected": False,
+                    "time": ts,
+                    "interface": interface,
+                    "rx_mbps": 0.0,
+                    "tx_mbps": 0.0,
+                    "error": str(exc),
+                })
+            await asyncio.sleep(2)
+    except WebSocketDisconnect:
+        pass

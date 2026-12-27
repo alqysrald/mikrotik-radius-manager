@@ -1,25 +1,41 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  BarChart3,
+  Bell,
   CreditCard,
+  Download,
   LogOut,
   Plus,
   Printer,
   RefreshCw,
   Router,
   Shield,
+  Store,
   Terminal,
   Trash2,
   Unlock,
+  Upload,
   Users,
   Wifi,
   Zap,
 } from "lucide-react";
 import { apiFetch, clearToken, getToken, setToken } from "@/lib/api";
 
-type Tab = "overview" | "routers" | "profiles" | "vouchers" | "sessions" | "print";
+type Tab =
+  | "overview"
+  | "routers"
+  | "profiles"
+  | "vouchers"
+  | "sessions"
+  | "resellers"
+  | "traffic"
+  | "print"
+  | "settings";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export default function HomePage() {
   const [token, setAuthToken] = useState<string | null>(null);
@@ -37,6 +53,7 @@ export default function HomePage() {
   const [vouchers, setVouchers] = useState<any[]>([]);
   const [batches, setBatches] = useState<any[]>([]);
   const [sessions, setSessions] = useState<any[]>([]);
+  const [resellers, setResellers] = useState<any[]>([]);
   const [scriptModal, setScriptModal] = useState<{ v6: string; v7: string } | null>(null);
 
   // Forms
@@ -86,37 +103,67 @@ export default function HomePage() {
     bind_mac: false,
   });
 
+  const [resellerForm, setResellerForm] = useState({
+    username: "",
+    full_name: "",
+    password: "",
+    balance: 10000,
+    commission_rate: 10,
+  });
+  const [resellerReport, setResellerReport] = useState<any>(null);
+
+  const [tgSettings, setTgSettings] = useState({
+    telegram_bot_token: "",
+    telegram_chat_id: "",
+    notify_router_down: true,
+    notify_pppoe_expiring: true,
+    notify_daily_sales: true,
+    hotspot_login_url: "http://hotspot.local/login",
+  });
+
+  // Live Traffic WebSocket state
+  const [trafficRouterId, setTrafficRouterId] = useState<number>(0);
+  const [trafficInterface, setTrafficInterface] = useState("ether1");
+  const [trafficPoints, setTrafficPoints] = useState<
+    { time: string; rx_mbps: number; tx_mbps: number; connected: boolean }[]
+  >([]);
+  const wsRef = useRef<WebSocket | null>(null);
+
   const [networkTitle, setNetworkTitle] = useState("شبكة الواي فاي السريعة");
   const [printBatchId, setPrintBatchId] = useState<number | "all">("all");
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 4000);
+    setTimeout(() => setToast(""), 4500);
   };
 
   useEffect(() => {
     const t = getToken();
-    if (t) {
-      setAuthToken(t);
-    }
+    if (t) setAuthToken(t);
   }, []);
 
   useEffect(() => {
-    if (token) {
-      loadAll();
-    }
+    if (token) loadAll();
   }, [token]);
+
+  useEffect(() => {
+    return () => {
+      if (wsRef.current) wsRef.current.close();
+    };
+  }, []);
 
   async function loadAll() {
     setLoading(true);
     try {
-      const [s, r, p, v, b, sess] = await Promise.all([
+      const [s, r, p, v, b, sess, resList, cfg] = await Promise.all([
         apiFetch<any>("/api/dashboard/stats"),
         apiFetch<any[]>("/api/routers"),
         apiFetch<any[]>("/api/profiles"),
         apiFetch<any[]>("/api/vouchers?limit=200"),
         apiFetch<any[]>("/api/vouchers/batches"),
         apiFetch<any[]>("/api/sessions/active"),
+        apiFetch<any[]>("/api/resellers").catch(() => []),
+        apiFetch<any>("/api/settings").catch(() => null),
       ]);
       setStats(s);
       setRouters(r);
@@ -124,9 +171,14 @@ export default function HomePage() {
       setVouchers(v);
       setBatches(b);
       setSessions(sess);
+      setResellers(resList);
+      if (cfg) setTgSettings(cfg);
       if (p.length > 0) {
         setBatchForm((prev) => ({ ...prev, profile_id: prev.profile_id || p[0].id }));
         setSingleForm((prev) => ({ ...prev, profile_id: prev.profile_id || p[0].id }));
+      }
+      if (r.length > 0) {
+        setTrafficRouterId((prev) => prev || r[0].id);
       }
     } catch (e: any) {
       showToast(e.message);
@@ -142,10 +194,7 @@ export default function HomePage() {
       const form = new FormData();
       form.append("username", username);
       form.append("password", password);
-      const data = await apiFetch<any>("/api/auth/login", {
-        method: "POST",
-        body: form,
-      });
+      const data = await apiFetch<any>("/api/auth/login", { method: "POST", body: form });
       setToken(data.access_token);
       setAuthToken(data.access_token);
     } catch (err: any) {
@@ -156,10 +205,7 @@ export default function HomePage() {
   async function handleAddRouter(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiFetch("/api/routers", {
-        method: "POST",
-        body: JSON.stringify(routerForm),
-      });
+      await apiFetch("/api/routers", { method: "POST", body: JSON.stringify(routerForm) });
       showToast("تمت إضافة الراوتر ومزامنته مع FreeRADIUS بنجاح");
       loadAll();
     } catch (err: any) {
@@ -171,6 +217,23 @@ export default function HomePage() {
     try {
       const info = await apiFetch<any>(`/api/routers/${id}/test`, { method: "POST" });
       showToast(`متصل بنجاح! الإصدار: ${info.version} (${info.identity})`);
+      loadAll();
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  }
+
+  async function handleImportUserMan(routerId: number) {
+    if (!profiles.length) {
+      showToast("يرجى إنشاء باقة أولاً لاستيراد المشتركين إليها");
+      return;
+    }
+    try {
+      const res = await apiFetch<any>(
+        `/api/routers/${routerId}/import-userman?profile_id=${profiles[0].id}`,
+        { method: "POST" }
+      );
+      showToast(res.message);
       loadAll();
     } catch (err: any) {
       showToast(err.message);
@@ -192,10 +255,7 @@ export default function HomePage() {
   async function handleAddProfile(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiFetch("/api/profiles", {
-        method: "POST",
-        body: JSON.stringify(profileForm),
-      });
+      await apiFetch("/api/profiles", { method: "POST", body: JSON.stringify(profileForm) });
       showToast("تم إنشاء الباقة ومزامنتها مع FreeRADIUS");
       loadAll();
     } catch (err: any) {
@@ -220,16 +280,104 @@ export default function HomePage() {
   async function handleCreateSingle(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await apiFetch("/api/vouchers/single", {
-        method: "POST",
-        body: JSON.stringify(singleForm),
-      });
+      await apiFetch("/api/vouchers/single", { method: "POST", body: JSON.stringify(singleForm) });
       showToast("تم إنشاء حساب المشترك بنجاح");
-      setSingleForm((prev) => ({ ...prev, username: "", password: "", customer_name: "", customer_phone: "" }));
+      setSingleForm((prev) => ({
+        ...prev,
+        username: "",
+        password: "",
+        customer_name: "",
+        customer_phone: "",
+      }));
       loadAll();
     } catch (err: any) {
       showToast(err.message);
     }
+  }
+
+  async function handleCreateReseller(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiFetch("/api/resellers", { method: "POST", body: JSON.stringify(resellerForm) });
+      showToast("تمت إضافة الوكيل بنجاح");
+      setResellerForm({ username: "", full_name: "", password: "", balance: 10000, commission_rate: 10 });
+      loadAll();
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  }
+
+  async function handleTopupReseller(id: number) {
+    const val = prompt("أدخل مبلغ الشحن:", "5000");
+    if (!val || isNaN(Number(val))) return;
+    try {
+      await apiFetch(`/api/resellers/${id}/topup`, {
+        method: "POST",
+        body: JSON.stringify({ amount: Number(val), description: "شحن رصيد من الإدارة" }),
+      });
+      showToast("تم شحن رصيد الوكيل بنجاح");
+      loadAll();
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  }
+
+  async function handleViewResellerReport(id: number) {
+    try {
+      const rep = await apiFetch<any>(`/api/resellers/${id}/report`);
+      setResellerReport(rep);
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  }
+
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(tgSettings) });
+      showToast("تم حفظ إعدادات التليجرام والنظام");
+    } catch (err: any) {
+      showToast(err.message);
+    }
+  }
+
+  function startTrafficStream() {
+    if (!trafficRouterId) return;
+    if (wsRef.current) wsRef.current.close();
+    setTrafficPoints([]);
+    const wsBase = API_URL.replace(/^http/, "ws");
+    const ws = new WebSocket(
+      `${wsBase}/api/sessions/ws/traffic/${trafficRouterId}?interface=${encodeURIComponent(trafficInterface)}`
+    );
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      setTrafficPoints((prev) => [...prev.slice(-19), msg]);
+    };
+    wsRef.current = ws;
+  }
+
+  async function downloadPdf(layout: "a4" | "thermal") {
+    if (printBatchId === "all") {
+      showToast("يرجى اختيار دفعة محددة لتصدير ملف PDF");
+      return;
+    }
+    const res = await fetch(
+      `${API_URL}/api/vouchers/batches/${printBatchId}/export-pdf?layout=${layout}&network_name=${encodeURIComponent(
+        networkTitle
+      )}&hotspot_login_url=${encodeURIComponent(tgSettings.hotspot_login_url)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!res.ok) {
+      showToast("فشل تصدير ملف PDF");
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `vouchers_batch_${printBatchId}_${layout}.pdf`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function handleKick(s: any) {
@@ -253,10 +401,7 @@ export default function HomePage() {
   if (!token) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-900 p-4">
-        <form
-          onSubmit={handleLogin}
-          className="w-full max-w-md rounded-2xl bg-white p-8 shadow-2xl"
-        >
+        <form onSubmit={handleLogin} className="w-full max-w-md rounded-2xl bg-white p-8 shadow-2xl">
           <div className="mb-6 flex items-center gap-3">
             <div className="rounded-xl bg-blue-600 p-3 text-white">
               <Wifi className="h-7 w-7" />
@@ -266,13 +411,7 @@ export default function HomePage() {
               <p className="text-sm text-slate-500">إدارة شاملة لـ Hotspot و PPPoE (v5 / v6 / v7)</p>
             </div>
           </div>
-
-          {loginError && (
-            <div className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
-              {loginError}
-            </div>
-          )}
-
+          {loginError && <div className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{loginError}</div>}
           <div className="space-y-4">
             <div>
               <label className="mb-1 block text-sm font-medium text-slate-700">اسم المستخدم</label>
@@ -280,7 +419,7 @@ export default function HomePage() {
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 required
               />
             </div>
@@ -290,13 +429,13 @@ export default function HomePage() {
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2"
                 required
               />
             </div>
             <button
               type="submit"
-              className="w-full rounded-lg bg-blue-600 py-2.5 font-semibold text-white transition hover:bg-blue-700"
+              className="w-full rounded-lg bg-blue-600 py-2.5 font-semibold text-white hover:bg-blue-700"
             >
               تسجيل الدخول
             </button>
@@ -307,13 +446,10 @@ export default function HomePage() {
   }
 
   const printableVouchers =
-    printBatchId === "all"
-      ? vouchers
-      : vouchers.filter((v) => v.batch_id === printBatchId);
+    printBatchId === "all" ? vouchers : vouchers.filter((v) => v.batch_id === printBatchId);
 
   return (
     <div className="min-h-screen bg-slate-50">
-      {/* Top Navbar */}
       <header className="no-print border-b bg-white px-6 py-3 shadow-sm">
         <div className="mx-auto flex max-w-7xl items-center justify-between">
           <div className="flex items-center gap-3">
@@ -325,7 +461,6 @@ export default function HomePage() {
               <p className="text-xs text-slate-500">متوافق مع جميع إصدارات RouterOS (v5 / v6 / v7)</p>
             </div>
           </div>
-
           <div className="flex items-center gap-3">
             <button
               onClick={loadAll}
@@ -348,16 +483,18 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* Navigation Tabs */}
       <nav className="no-print border-b bg-white px-6">
         <div className="mx-auto flex max-w-7xl gap-2 overflow-x-auto py-2">
           {[
             { id: "overview", label: "نظرة عامة", icon: Activity },
             { id: "routers", label: "الراوترات (NAS)", icon: Router },
-            { id: "profiles", label: "الباقات والسرعات", icon: Zap },
+            { id: "profiles", label: "الباقات", icon: Zap },
             { id: "vouchers", label: "الكروت والمشتركين", icon: CreditCard },
-            { id: "sessions", label: "المتصلون الآن", icon: Users },
-            { id: "print", label: "طباعة الكروت", icon: Printer },
+            { id: "sessions", label: "المتصلون", icon: Users },
+            { id: "resellers", label: "الوكلاء (POS)", icon: Store },
+            { id: "traffic", label: "الترافيك الحي", icon: BarChart3 },
+            { id: "print", label: "طباعة QR PDF", icon: Printer },
+            { id: "settings", label: "تيليجرام والإعدادات", icon: Bell },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -365,10 +502,8 @@ export default function HomePage() {
               <button
                 key={item.id}
                 onClick={() => setTab(item.id as Tab)}
-                className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium transition ${
-                  active
-                    ? "bg-blue-600 text-white"
-                    : "text-slate-600 hover:bg-slate-100"
+                className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-sm font-medium transition ${
+                  active ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-100"
                 }`}
               >
                 <Icon className="h-4 w-4" />
@@ -386,7 +521,6 @@ export default function HomePage() {
       )}
 
       <main className="mx-auto max-w-7xl p-6">
-        {/* OVERVIEW TAB */}
         {tab === "overview" && stats && (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard title="الراوترات المتصلة" value={stats.routers_count} color="blue" />
@@ -400,7 +534,6 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* ROUTERS TAB */}
         {tab === "routers" && (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
             <form onSubmit={handleAddRouter} className="rounded-xl border bg-white p-5 shadow-sm">
@@ -417,7 +550,7 @@ export default function HomePage() {
                   required
                 />
                 <input
-                  placeholder="IP الراوتر (مثال: 192.168.88.1)"
+                  placeholder="IP الراوتر"
                   value={routerForm.ip_address}
                   onChange={(e) => setRouterForm({ ...routerForm, ip_address: e.target.value })}
                   className="w-full rounded-lg border px-3 py-2"
@@ -426,21 +559,21 @@ export default function HomePage() {
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="number"
-                    placeholder="منفذ API (8728)"
+                    placeholder="API Port"
                     value={routerForm.api_port}
                     onChange={(e) => setRouterForm({ ...routerForm, api_port: Number(e.target.value) })}
                     className="w-full rounded-lg border px-3 py-2"
                   />
                   <input
                     type="number"
-                    placeholder="منفذ CoA (3799)"
+                    placeholder="CoA Port"
                     value={routerForm.coa_port}
                     onChange={(e) => setRouterForm({ ...routerForm, coa_port: Number(e.target.value) })}
                     className="w-full rounded-lg border px-3 py-2"
                   />
                 </div>
                 <input
-                  placeholder="اسم مستخدم API"
+                  placeholder="مستخدم API"
                   value={routerForm.api_username}
                   onChange={(e) => setRouterForm({ ...routerForm, api_username: e.target.value })}
                   className="w-full rounded-lg border px-3 py-2"
@@ -482,7 +615,6 @@ export default function HomePage() {
                     <th className="p-3">الاسم</th>
                     <th className="p-3">IP</th>
                     <th className="p-3">الإصدار</th>
-                    <th className="p-3">الوضع</th>
                     <th className="p-3">إجراءات</th>
                   </tr>
                 </thead>
@@ -492,8 +624,7 @@ export default function HomePage() {
                       <td className="p-3 font-medium">{r.name}</td>
                       <td className="p-3 font-mono">{r.ip_address}</td>
                       <td className="p-3">{r.routeros_version || "غير مفحوص"}</td>
-                      <td className="p-3">{r.service_mode}</td>
-                      <td className="p-3 flex gap-2">
+                      <td className="p-3 flex flex-wrap gap-2">
                         <button
                           onClick={() => handleTestRouter(r.id)}
                           className="rounded bg-emerald-50 px-2.5 py-1 text-xs text-emerald-700 hover:bg-emerald-100"
@@ -507,6 +638,13 @@ export default function HomePage() {
                           <Terminal className="h-3.5 w-3.5" />
                           سكربت الربط
                         </button>
+                        <button
+                          onClick={() => handleImportUserMan(r.id)}
+                          className="flex items-center gap-1 rounded bg-purple-50 px-2.5 py-1 text-xs text-purple-700 hover:bg-purple-100"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          استيراد User Manager
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -516,7 +654,6 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* PROFILES TAB */}
         {tab === "profiles" && (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
             <form onSubmit={handleAddProfile} className="rounded-xl border bg-white p-5 shadow-sm">
@@ -610,7 +747,6 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* VOUCHERS & PPPOE TAB */}
         {tab === "vouchers" && (
           <div className="space-y-6">
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -641,7 +777,7 @@ export default function HomePage() {
                     className="rounded-lg border px-3 py-2"
                   />
                   <input
-                    placeholder="البادئة (Prefix)"
+                    placeholder="البادئة"
                     value={batchForm.prefix}
                     onChange={(e) => setBatchForm({ ...batchForm, prefix: e.target.value })}
                     className="rounded-lg border px-3 py-2"
@@ -659,7 +795,7 @@ export default function HomePage() {
                       checked={batchForm.bind_mac}
                       onChange={(e) => setBatchForm({ ...batchForm, bind_mac: e.target.checked })}
                     />
-                    ربط بالماك (MAC) تلقائياً
+                    ربط بالماك (MAC)
                   </label>
                   <label className="flex items-center gap-2">
                     <input
@@ -737,7 +873,7 @@ export default function HomePage() {
                     <th className="p-3">كلمة المرور</th>
                     <th className="p-3">الخدمة</th>
                     <th className="p-3">الحالة</th>
-                    <th className="p-3">الماك (MAC)</th>
+                    <th className="p-3">الماك</th>
                     <th className="p-3">إجراءات</th>
                   </tr>
                 </thead>
@@ -747,15 +883,7 @@ export default function HomePage() {
                       <td className="p-3 font-mono font-semibold">{v.username}</td>
                       <td className="p-3 font-mono">{v.password}</td>
                       <td className="p-3">{v.service_type}</td>
-                      <td className="p-3">
-                        <span className={`rounded-full px-2 py-0.5 text-xs ${
-                          v.status === "unused" ? "bg-slate-100 text-slate-700" :
-                          v.status === "active" ? "bg-emerald-100 text-emerald-700" :
-                          "bg-red-100 text-red-700"
-                        }`}>
-                          {v.status}
-                        </span>
-                      </td>
+                      <td className="p-3">{v.status}</td>
                       <td className="p-3 font-mono text-xs">{v.mac_address || "-"}</td>
                       <td className="p-3 flex gap-2">
                         {v.mac_address && (
@@ -765,7 +893,6 @@ export default function HomePage() {
                               showToast("تم فك ارتباط الماك");
                               loadAll();
                             }}
-                            title="فك الماك"
                             className="rounded bg-amber-50 p-1.5 text-amber-700 hover:bg-amber-100"
                           >
                             <Unlock className="h-4 w-4" />
@@ -798,7 +925,6 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* ACTIVE SESSIONS TAB */}
         {tab === "sessions" && (
           <div className="rounded-xl border bg-white p-5 shadow-sm overflow-x-auto">
             <h2 className="mb-4 font-bold text-slate-900">الجلسات النشطة الآن ({sessions.length})</h2>
@@ -809,7 +935,7 @@ export default function HomePage() {
                   <th className="p-3">IP الراوتر</th>
                   <th className="p-3">IP المشترك</th>
                   <th className="p-3">الماك</th>
-                  <th className="p-3">مدة الاتصال</th>
+                  <th className="p-3">المدة</th>
                   <th className="p-3">فصل فوري</th>
                 </tr>
               </thead>
@@ -820,7 +946,7 @@ export default function HomePage() {
                     <td className="p-3 font-mono">{s.nasipaddress}</td>
                     <td className="p-3 font-mono">{s.framedipaddress || "-"}</td>
                     <td className="p-3 font-mono text-xs">{s.callingstationid || "-"}</td>
-                    <td className="p-3">{s.acctsessiontime || 0} ثانية</td>
+                    <td className="p-3">{s.acctsessiontime || 0} ث</td>
                     <td className="p-3">
                       <button
                         onClick={() => handleKick(s)}
@@ -836,7 +962,195 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* PRINT VOUCHERS TAB */}
+        {/* RESELLERS & POS TAB */}
+        {tab === "resellers" && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <form onSubmit={handleCreateReseller} className="rounded-xl border bg-white p-5 shadow-sm">
+              <h2 className="mb-4 font-bold text-slate-900">إضافة وكيل / نقطة بيع</h2>
+              <div className="space-y-3 text-sm">
+                <input
+                  placeholder="اسم المستخدم"
+                  value={resellerForm.username}
+                  onChange={(e) => setResellerForm({ ...resellerForm, username: e.target.value })}
+                  className="w-full rounded-lg border px-3 py-2"
+                  required
+                />
+                <input
+                  placeholder="الاسم الكامل / اسم المحل"
+                  value={resellerForm.full_name}
+                  onChange={(e) => setResellerForm({ ...resellerForm, full_name: e.target.value })}
+                  className="w-full rounded-lg border px-3 py-2"
+                  required
+                />
+                <input
+                  type="password"
+                  placeholder="كلمة المرور"
+                  value={resellerForm.password}
+                  onChange={(e) => setResellerForm({ ...resellerForm, password: e.target.value })}
+                  className="w-full rounded-lg border px-3 py-2"
+                  required
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-xs text-slate-500">الرصيد الافتتاحي</label>
+                    <input
+                      type="number"
+                      value={resellerForm.balance}
+                      onChange={(e) => setResellerForm({ ...resellerForm, balance: Number(e.target.value) })}
+                      className="w-full rounded-lg border px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-500">نسبة العمولة %</label>
+                    <input
+                      type="number"
+                      value={resellerForm.commission_rate}
+                      onChange={(e) => setResellerForm({ ...resellerForm, commission_rate: Number(e.target.value) })}
+                      className="w-full rounded-lg border px-3 py-2"
+                    />
+                  </div>
+                </div>
+                <button className="w-full rounded-lg bg-blue-600 py-2 font-semibold text-white hover:bg-blue-700">
+                  إنشاء حساب الوكيل
+                </button>
+              </div>
+            </form>
+
+            <div className="lg:col-span-2 space-y-4">
+              <div className="rounded-xl border bg-white p-5 shadow-sm overflow-x-auto">
+                <h2 className="mb-4 font-bold text-slate-900">الوكلاء ونقاط البيع</h2>
+                <table className="w-full text-right text-sm">
+                  <thead className="border-b bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="p-3">الوكيل</th>
+                      <th className="p-3">المستخدم</th>
+                      <th className="p-3">الرصيد</th>
+                      <th className="p-3">العمولة %</th>
+                      <th className="p-3">إجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {resellers.map((r) => (
+                      <tr key={r.id} className="border-b">
+                        <td className="p-3 font-medium">{r.full_name}</td>
+                        <td className="p-3 font-mono">{r.username}</td>
+                        <td className="p-3 font-bold text-emerald-700">{r.balance}</td>
+                        <td className="p-3">{r.commission_rate}%</td>
+                        <td className="p-3 flex gap-2">
+                          <button
+                            onClick={() => handleTopupReseller(r.id)}
+                            className="rounded bg-emerald-50 px-2.5 py-1 text-xs text-emerald-700 hover:bg-emerald-100"
+                          >
+                            شحن رصيد
+                          </button>
+                          <button
+                            onClick={() => handleViewResellerReport(r.id)}
+                            className="rounded bg-blue-50 px-2.5 py-1 text-xs text-blue-700 hover:bg-blue-100"
+                          >
+                            تقرير الأرباح
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {resellerReport && (
+                <div className="rounded-xl border bg-white p-5 shadow-sm">
+                  <h3 className="mb-3 font-bold text-slate-900">
+                    تقرير أرباح الوكيل: {resellerReport.full_name}
+                  </h3>
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 text-sm">
+                    <div className="rounded-lg bg-slate-50 p-3">
+                      <div className="text-slate-500">إجمالي الكروت</div>
+                      <div className="text-lg font-bold">{resellerReport.total_cards_generated}</div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 p-3">
+                      <div className="text-slate-500">إجمالي المبيعات</div>
+                      <div className="text-lg font-bold">{resellerReport.gross_sales}</div>
+                    </div>
+                    <div className="rounded-lg bg-emerald-50 p-3">
+                      <div className="text-emerald-700">أرباح الوكيل</div>
+                      <div className="text-lg font-bold text-emerald-700">{resellerReport.estimated_profit}</div>
+                    </div>
+                    <div className="rounded-lg bg-blue-50 p-3">
+                      <div className="text-blue-700">صافي المستحق</div>
+                      <div className="text-lg font-bold text-blue-700">{resellerReport.net_cost}</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* LIVE TRAFFIC TAB */}
+        {tab === "traffic" && (
+          <div className="space-y-4 rounded-xl border bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center gap-3">
+              <select
+                value={trafficRouterId}
+                onChange={(e) => setTrafficRouterId(Number(e.target.value))}
+                className="rounded-lg border px-3 py-2 text-sm"
+              >
+                {routers.map((r) => (
+                  <option key={r.id} value={r.id}>{r.name} ({r.ip_address})</option>
+                ))}
+              </select>
+              <input
+                value={trafficInterface}
+                onChange={(e) => setTrafficInterface(e.target.value)}
+                placeholder="اسم المنفذ (مثال: ether1)"
+                className="rounded-lg border px-3 py-2 text-sm"
+              />
+              <button
+                onClick={startTrafficStream}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+              >
+                بدء المراقبة الحية (WebSocket)
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 pt-4">
+              {trafficPoints.length === 0 ? (
+                <div className="rounded-lg bg-slate-50 p-8 text-center text-sm text-slate-500">
+                  اختر الراوتر واضغط "بدء المراقبة الحية" لعرض استهلاك الباندويث لحظياً
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {trafficPoints.map((pt, i) => (
+                    <div key={i} className="flex items-center gap-3 text-xs">
+                      <span className="w-16 font-mono text-slate-500">{pt.time}</span>
+                      <div className="flex-1 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="w-14 text-emerald-700">Rx: {pt.rx_mbps}M</span>
+                          <div className="h-2.5 flex-1 rounded bg-slate-100">
+                            <div
+                              className="h-2.5 rounded bg-emerald-500 transition-all"
+                              style={{ width: `${Math.min(100, pt.rx_mbps * 2)}%` }}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="w-14 text-blue-700">Tx: {pt.tx_mbps}M</span>
+                          <div className="h-2.5 flex-1 rounded bg-slate-100">
+                            <div
+                              className="h-2.5 rounded bg-blue-500 transition-all"
+                              style={{ width: `${Math.min(100, pt.tx_mbps * 2)}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PRINT QR PDF TAB */}
         {tab === "print" && (
           <div className="space-y-4">
             <div className="no-print flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-white p-4 shadow-sm">
@@ -860,13 +1174,29 @@ export default function HomePage() {
                   ))}
                 </select>
               </div>
-              <button
-                onClick={() => window.print()}
-                className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
-              >
-                <Printer className="h-4 w-4" />
-                طباعة الكروت (A4 / PDF)
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => downloadPdf("a4")}
+                  className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+                >
+                  <Download className="h-4 w-4" />
+                  تصدير PDF (A4 + QR)
+                </button>
+                <button
+                  onClick={() => downloadPdf("thermal")}
+                  className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+                >
+                  <Download className="h-4 w-4" />
+                  طابعة حرارية (80mm + QR)
+                </button>
+                <button
+                  onClick={() => window.print()}
+                  className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+                >
+                  <Printer className="h-4 w-4" />
+                  طباعة مباشرة
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
@@ -877,18 +1207,14 @@ export default function HomePage() {
                     key={v.id}
                     className="flex flex-col justify-between rounded-lg border-2 border-dashed border-slate-400 bg-white p-3 text-center"
                   >
-                    <div className="border-b pb-1 text-xs font-bold text-blue-700">
-                      {networkTitle}
-                    </div>
+                    <div className="border-b pb-1 text-xs font-bold text-blue-700">{networkTitle}</div>
                     <div className="my-2">
                       <div className="text-[11px] text-slate-500">كود الدخول</div>
                       <div className="font-mono text-lg font-extrabold tracking-wider text-slate-900">
                         {v.username}
                       </div>
                       {v.password !== v.username && (
-                        <div className="font-mono text-xs text-slate-600">
-                          المرور: {v.password}
-                        </div>
+                        <div className="font-mono text-xs text-slate-600">المرور: {v.password}</div>
                       )}
                     </div>
                     <div className="flex items-center justify-between border-t pt-1 text-[11px] text-slate-600">
@@ -901,16 +1227,80 @@ export default function HomePage() {
             </div>
           </div>
         )}
+
+        {/* TELEGRAM & SETTINGS TAB */}
+        {tab === "settings" && (
+          <form onSubmit={handleSaveSettings} className="max-w-xl rounded-xl border bg-white p-6 shadow-sm space-y-4">
+            <h2 className="font-bold text-slate-900">إعدادات بوت التليجرام والهوتسبوت</h2>
+            <div className="space-y-3 text-sm">
+              <div>
+                <label className="mb-1 block text-slate-600">Telegram Bot Token</label>
+                <input
+                  dir="ltr"
+                  value={tgSettings.telegram_bot_token}
+                  onChange={(e) => setTgSettings({ ...tgSettings, telegram_bot_token: e.target.value })}
+                  className="w-full rounded-lg border px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-600">Telegram Chat ID</label>
+                <input
+                  dir="ltr"
+                  value={tgSettings.telegram_chat_id}
+                  onChange={(e) => setTgSettings({ ...tgSettings, telegram_chat_id: e.target.value })}
+                  className="w-full rounded-lg border px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-slate-600">رابط صفحة دخول الهوتسبوت (لـ QR Code)</label>
+                <input
+                  dir="ltr"
+                  value={tgSettings.hotspot_login_url}
+                  onChange={(e) => setTgSettings({ ...tgSettings, hotspot_login_url: e.target.value })}
+                  className="w-full rounded-lg border px-3 py-2 font-mono"
+                />
+              </div>
+              <div className="flex flex-wrap gap-3 pt-2">
+                <button className="rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700">
+                  حفظ الإعدادات
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const r = await apiFetch<any>("/api/settings/telegram/test", { method: "POST" });
+                      showToast(r.message);
+                    } catch (err: any) {
+                      showToast(err.message);
+                    }
+                  }}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700"
+                >
+                  اختبار التليجرام
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const r = await apiFetch<any>("/api/settings/telegram/daily-report", { method: "POST" });
+                    showToast(r.ok ? "تم إرسال التقرير اليومي" : "تعذر الإرسال، تحقق من التوكن");
+                  }}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700"
+                >
+                  إرسال التقرير اليومي
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
       </main>
 
-      {/* RouterOS Setup Script Modal */}
       {scriptModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
-            <h3 className="mb-3 font-bold text-slate-900">سكربت ربط المايكروتيك الجاهز (نسخ ولصق في Terminal)</h3>
+            <h3 className="mb-3 font-bold text-slate-900">سكربت ربط المايكروتيك الجاهز</h3>
             <div className="space-y-4 text-xs">
               <div>
-                <div className="mb-1 font-semibold text-blue-700">RouterOS v6 (جميع الإصدارات):</div>
+                <div className="mb-1 font-semibold text-blue-700">RouterOS v6:</div>
                 <pre dir="ltr" className="overflow-x-auto rounded-lg bg-slate-900 p-3 text-emerald-400">
                   {scriptModal.v6}
                 </pre>

@@ -78,6 +78,12 @@ async def sync_accounting_and_enforce_limits():
                 if should_expire and voucher.status != "expired":
                     voucher.status = "expired"
                     await RadiusService.sync_voucher_to_radius(db, voucher)
+                    if voucher.service_type == "pppoe":
+                        from app.services.telegram_service import send_telegram_message
+                        await send_telegram_message(
+                            db,
+                            f"⚠️ <b>انتهاء اشتراك PPPoE</b>\nالمستخدم: <code>{voucher.username}</code>\nالعميل: {voucher.customer_name or '-'}",
+                        )
 
                     # Disconnect any active sessions for this user
                     active_q = await db.execute(

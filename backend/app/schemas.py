@@ -18,6 +18,7 @@ class AdminUserCreate(BaseModel):
     password: str = Field(..., min_length=4)
     role: str = "reseller"
     balance: float = 0.0
+    commission_rate: float = 0.0
 
 
 class AdminUserOut(BaseModel):
@@ -26,10 +27,37 @@ class AdminUserOut(BaseModel):
     full_name: str
     role: str
     balance: float
+    commission_rate: float
     is_active: bool
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ResellerTopupRequest(BaseModel):
+    amount: float = Field(..., gt=0)
+    description: str = "شحن رصيد"
+
+
+class ResellerTransactionOut(BaseModel):
+    id: int
+    reseller_id: int
+    tx_type: str
+    amount: float
+    balance_after: float
+    description: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class TelegramSettingsSchema(BaseModel):
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    notify_router_down: bool = True
+    notify_pppoe_expiring: bool = True
+    notify_daily_sales: bool = True
+    hotspot_login_url: str = "http://hotspot.local/login"
 
 
 # --- Routers (NAS) ---

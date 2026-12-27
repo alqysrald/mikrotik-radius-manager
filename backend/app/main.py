@@ -8,7 +8,7 @@ from app.auth_utils import hash_password
 from app.config import settings
 from app.database import AsyncSessionLocal, init_db
 from app.models import AdminUser
-from app.routers import auth, dashboard, profiles, routers, sessions, vouchers
+from app.routers import auth, dashboard, profiles, resellers, routers, sessions, settings as settings_router, vouchers
 from app.services.scheduler import sync_accounting_and_enforce_limits
 
 scheduler = AsyncIOScheduler()
@@ -68,6 +68,8 @@ app.include_router(routers.router)
 app.include_router(profiles.router)
 app.include_router(vouchers.router)
 app.include_router(sessions.router)
+app.include_router(resellers.router)
+app.include_router(settings_router.router)
 
 
 @app.get("/health")

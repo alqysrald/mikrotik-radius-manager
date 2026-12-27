@@ -120,6 +120,79 @@ async def test_full_radius_manager_flow():
         assert stats["profiles_count"] >= 1
         assert stats["vouchers_total"] >= 11
 
+        # 9. Export PDF with QR Code (A4 & Thermal)
+        batches = (await client.get("/api/vouchers/batches", headers=headers)).json()
+        batch_id = batches[0]["id"]
+        pdf_a4 = await client.get(
+            f"/api/vouchers/batches/{batch_id}/export-pdf?layout=a4",
+            headers=headers,
+        )
+        assert pdf_a4.status_code == 200
+        assert pdf_a4.headers["content-type"] == "application/pdf"
+        assert pdf_a4.content.startswith(b"%PDF")
+
+        pdf_thermal = await client.get(
+            f"/api/vouchers/batches/{batch_id}/export-pdf?layout=thermal",
+            headers=headers,
+        )
+        assert pdf_thermal.status_code == 200
+        assert pdf_thermal.content.startswith(b"%PDF")
+
+        # 10. Resellers & POS: create, topup, generate batch with auto-deduction, report
+        res_create = await client.post(
+            "/api/resellers",
+            headers=headers,
+            json={
+                "username": "pos_sanaa",
+                "full_name": "نقطة بيع صنعاء",
+                "password": "pos_password",
+                "balance": 10000.0,
+                "commission_rate": 10.0,
+            },
+        )
+        assert res_create.status_code == 200
+        reseller_id = res_create.json()["id"]
+
+        res_login = await client.post(
+            "/api/auth/login",
+            data={"username": "pos_sanaa", "password": "pos_password"},
+        )
+        assert res_login.status_code == 200
+        res_headers = {"Authorization": f"Bearer {res_login.json()['access_token']}"}
+
+        # Generate 2 cards of price 500 = 1000 gross, 10% commission -> 900 deducted
+        pos_batch = await client.post(
+            "/api/vouchers/batches/generate",
+            headers=res_headers,
+            json={
+                "batch_name": "POS Batch",
+                "profile_id": profile_id,
+                "quantity": 2,
+                "prefix": "POS-",
+                "code_length": 8,
+            },
+        )
+        assert pos_batch.status_code == 200
+
+        rep = await client.get(f"/api/resellers/{reseller_id}/report", headers=headers)
+        assert rep.status_code == 200
+        rep_data = rep.json()
+        assert rep_data["balance"] == 9100.0
+        assert rep_data["estimated_profit"] == 100.0
+
+        # 11. Settings API
+        set_res = await client.put(
+            "/api/settings",
+            headers=headers,
+            json={
+                "telegram_bot_token": "123:test",
+                "telegram_chat_id": "999",
+                "hotspot_login_url": "http://wifi.local/login",
+            },
+        )
+        assert set_res.status_code == 200
+        assert set_res.json()["hotspot_login_url"] == "http://wifi.local/login"
+
 
 def test_setup_script_generator():
     scripts = MikroTikAdapter.generate_setup_script(
