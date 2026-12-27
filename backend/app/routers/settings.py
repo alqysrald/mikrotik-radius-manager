@@ -93,3 +93,31 @@ async def send_daily_sales_report(
     )
     ok = await send_telegram_message(db, msg)
     return {"ok": ok, "report": msg}
+
+
+@router.get("/backup")
+async def download_backup(
+    db: AsyncSession = Depends(get_db),
+    _: AdminUser = Depends(require_superadmin),
+):
+    import json
+    from fastapi.responses import Response
+    from app.models import ActivityLog, MikroTikRouter
+
+    routers = (await db.execute(select(MikroTikRouter))).scalars().all()
+    profiles = (await db.execute(select(Profile))).scalars().all()
+    vouchers = (await db.execute(select(Voucher))).scalars().all()
+
+    data = {
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "routers": [{"name": r.name, "ip_address": r.ip_address, "service_mode": r.service_mode} for r in routers],
+        "profiles": [{"name": p.name, "rate_limit": p.rate_limit, "price": p.price} for p in profiles],
+        "vouchers": [{"username": v.username, "password": v.password, "status": v.status, "service_type": v.service_type} for v in vouchers],
+    }
+    db.add(ActivityLog(action_type="backup", description="تصدير نسخة احتياطية للنظام"))
+    await db.commit()
+    return Response(
+        content=json.dumps(data, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": "attachment; filename=mikrotik_radius_backup.json"},
+    )

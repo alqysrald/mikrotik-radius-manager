@@ -159,6 +159,16 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+class ActivityLog(Base):
+    __tablename__ = "activity_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    action_type: Mapped[str] = mapped_column(String(40), nullable=False)  # voucher | speed | kick | profile | router | backup
+    description: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="تم")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class MikroTikRouter(Base):
     __tablename__ = "mikrotik_routers"
 
@@ -172,6 +182,9 @@ class MikroTikRouter(Base):
     radius_secret: Mapped[str] = mapped_column(String(100), default="testing123")
     coa_port: Mapped[int] = mapped_column(Integer, default=3799)
     routeros_version: Mapped[Optional[str]] = mapped_column(String(50))
+    board_name: Mapped[Optional[str]] = mapped_column(String(100))
+    architecture: Mapped[Optional[str]] = mapped_column(String(50))
+    uptime: Mapped[Optional[str]] = mapped_column(String(100))
     service_mode: Mapped[str] = mapped_column(String(20), default="both")  # hotspot | pppoe | both
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     last_seen: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

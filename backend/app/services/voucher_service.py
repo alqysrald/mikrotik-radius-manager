@@ -125,6 +125,13 @@ class VoucherService:
         db.add_all(vouchers)
         db.add_all(radchecks)
         db.add_all(radusergroups)
+        from app.models import ActivityLog
+        db.add(
+            ActivityLog(
+                action_type="voucher",
+                description=f"توليد {len(vouchers)} كرت ({profile.name})",
+            )
+        )
         await db.commit()
         await db.refresh(batch)
         return batch, vouchers
@@ -159,6 +166,13 @@ class VoucherService:
         db.add(voucher)
         await db.flush()
         await RadiusService.sync_voucher_to_radius(db, voucher)
+        from app.models import ActivityLog
+        db.add(
+            ActivityLog(
+                action_type="voucher",
+                description=f"إضافة مستخدم جديد ({req.username})",
+            )
+        )
         await db.commit()
         await db.refresh(voucher)
         return voucher

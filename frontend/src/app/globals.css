@@ -3,9 +3,16 @@
 @tailwind utilities;
 
 body {
-  background-color: #f8fafc;
-  color: #0f172a;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: #eef2f7;
+  color: #1e293b;
+}
+
+.mikrotik-header-bg {
+  background: linear-gradient(90deg, #091d3e 0%, #0d2754 60%, #091d3e 100%);
+}
+
+.mikrotik-sidebar-bg {
+  background: linear-gradient(180deg, #0b2247 0%, #071733 100%);
 }
 
 @media print {

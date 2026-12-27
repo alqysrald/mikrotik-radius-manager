@@ -35,6 +35,8 @@ async def create_profile(
     db.add(profile)
     await db.flush()
     await RadiusService.sync_profile_to_radius(db, profile)
+    from app.models import ActivityLog
+    db.add(ActivityLog(action_type="profile", description=f"إضافة باقة جديدة ({profile.name})"))
     await db.commit()
     await db.refresh(profile)
     return profile

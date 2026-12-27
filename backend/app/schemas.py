@@ -95,6 +95,9 @@ class RouterOut(BaseModel):
     radius_secret: str
     coa_port: int
     routeros_version: Optional[str]
+    board_name: Optional[str] = None
+    architecture: Optional[str] = None
+    uptime: Optional[str] = None
     service_mode: str
     is_active: bool
     last_seen: Optional[datetime]

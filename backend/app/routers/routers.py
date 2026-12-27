@@ -46,6 +46,8 @@ async def create_router(
         description=f"MikroTik {payload.service_mode}",
     )
     db.add(nas)
+    from app.models import ActivityLog
+    db.add(ActivityLog(action_type="router", description=f"إضافة راوتر جديد ({payload.name})"))
     await db.commit()
     await db.refresh(mt_router)
     return mt_router
@@ -113,6 +115,9 @@ async def test_router_connection(
     try:
         info = adapter.test_connection()
         mt_router.routeros_version = info.get("version")
+        mt_router.board_name = info.get("board_name")
+        mt_router.architecture = info.get("architecture")
+        mt_router.uptime = info.get("uptime")
         mt_router.last_seen = datetime.now(timezone.utc)
         await db.commit()
         return info
