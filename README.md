@@ -11,8 +11,11 @@
 
 ## التشغيل السريع (Docker)
 ```bash
+cp .env.example .env
+# عدّل DOMAIN و SERVER_IP و NEXT_PUBLIC_API_URL في .env
 docker compose up -d --build
 ```
-- لوحة التحكم: `http://localhost:3000` (بيانات الدخول الافتراضية: `admin` / `admin123`)
-- توثيق الـ API: `http://localhost:8000/docs`
-- منافذ RADIUS: `1812/udp` و `1813/udp`
+- لوحة التحكم (عبر Caddy HTTPS/HTTP): `https://YOUR_DOMAIN` أو `http://YOUR_SERVER_IP` (بيانات الدخول الافتراضية: `admin` / `admin123`)
+- لوحة إدارة WireGuard VPN: `http://YOUR_SERVER_IP:51821`
+- توثيق الـ API: `http://YOUR_SERVER_IP:8000/docs`
+- منافذ RADIUS: `1812/udp` و `1813/udp` | منفذ WireGuard: `51820/udp`

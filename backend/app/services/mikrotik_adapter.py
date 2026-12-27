@@ -209,6 +209,12 @@ set api disabled=no port=8728
 # تأكد من السماح بالاتصال من سيرفر الراديوس في الجدار الناري إذا كان مفعلاً:
 /ip firewall filter
 add chain=input protocol=udp dst-port=3799 src-address=""" + radius_server_ip + """ action=accept comment="Allow RADIUS CoA" place-before=0
+
+# (اختياري) ربط WireGuard VPN إذا كان الراوتر خلف NAT بدون IP عام ثابت:
+# 1. أنشئ عميلاً في لوحة WireGuard (منفذ 51821) وانسخ المفاتيح:
+# /interface wireguard add listen-port=51820 name=wg-radius private-key="YOUR_CLIENT_PRIVATE_KEY"
+# /interface wireguard peers add allowed-address=10.8.0.0/24 endpoint-address=""" + radius_server_ip + """ endpoint-port=51820 interface=wg-radius persistent-keepalive=25s public-key="SERVER_PUBLIC_KEY"
+# /ip address add address=10.8.0.2/24 interface=wg-radius
 """
         return {
             "v6": v6_script.strip(),
